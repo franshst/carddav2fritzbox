@@ -151,10 +151,18 @@ class FritzBoxUploader:
 
             login_tree = ET.fromstring(response.content)
             self.session_id = login_tree.findtext("SID")
+            block_time = login_tree.findtext("BlockTime")
 
-            if self.session_id == "0000000000000000":
+            if not self.session_id or self.session_id == "0000000000000000":
+                if block_time and block_time.strip() not in ("", "0"):
+                    raise PermissionError(
+                        "FritzBox login is blocked after repeated failed "
+                        f"attempts (retry in {block_time}s); the account is "
+                        "not permitted to log in."
+                    )
                 raise PermissionError(
-                    "FritzBox authentication failed. Check credentials."
+                    "FritzBox authentication failed: wrong username/password, "
+                    "or the account is not permitted to log in."
                 )
 
             self.logger.info(
@@ -618,6 +626,19 @@ class FritzBoxUploader:
             body = response.text
             lowered = body.lower()
 
+            # The box returns its web-UI login page when the session is
+            # invalid/expired or the account is not permitted to change
+            # phonebooks; report that specific cause instead of a generic
+            # "unknown response".
+            if "login_sid.lua" in lowered:
+                self.logger.error(
+                    "FritzBox rejected the upload: the session is invalid or "
+                    "the account is not authorized to edit the phonebook. "
+                    "Check the FritzBox username/password and its phonebook "
+                    "permissions."
+                )
+                return False
+
             if any(marker in lowered for marker in _PB_ERROR_MARKERS):
                 self.logger.error(
                     f"FritzBox upload failed: {self._extract_message(body)}"
@@ -636,6 +657,17 @@ class FritzBoxUploader:
             )
             return False
 
+        except requests.HTTPError as e:
+            status = getattr(e.response, "status_code", None)
+            if status in (401, 403):
+                self.logger.error(
+                    f"FritzBox rejected the upload with HTTP {status}: "
+                    "authentication failed or the account is not authorized "
+                    "to edit the phonebook."
+                )
+            else:
+                self.logger.error(f"Error uploading to FritzBox: {e}")
+            return False
         except Exception as e:
             self.logger.error(f"Error uploading to FritzBox: {e}")
             return False

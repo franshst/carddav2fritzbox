@@ -715,3 +715,90 @@ class TestImageSyncWiring:
         )
         assert uploader.upload_phonebook([contact], "Test", 0) is True
         assert "imageURL" not in captured["xml"]
+
+
+class TestAuthenticationFailureMessages:
+    """FR-002/FR-009: login and authorisation failures are specific."""
+
+    def _uploader_with_login(self, monkeypatch, login_xml):
+        uploader = _make_uploader()
+        challenge_xml = (
+            b'<?xml version="1.0"?><SessionInfo>'
+            b"<SID>0000000000000000</SID>"
+            b"<Challenge>123456789</Challenge>"
+            b"</SessionInfo>"
+        )
+
+        def fake_get(url, params=None, timeout=10):
+            class FakeResponse:
+                def __init__(self, content):
+                    self.content = content
+
+                def raise_for_status(self):
+                    pass
+
+            return FakeResponse(challenge_xml if params is None else login_xml)
+
+        monkeypatch.setattr("src.services.fritzbox_uploader.requests.get", fake_get)
+        return uploader
+
+    def test_missing_sid_is_auth_failure(self, monkeypatch, caplog):
+        """A login response without a SID must not pass as success."""
+        uploader = self._uploader_with_login(
+            monkeypatch,
+            b'<?xml version="1.0"?><SessionInfo>'
+            b"<Challenge>123456789</Challenge></SessionInfo>",
+        )
+        with caplog.at_level("ERROR", logger="test_fritzbox_auth"):
+            assert uploader.authenticate() is False
+        assert any("authentication failed" in r.message.lower() for r in caplog.records)
+
+    def test_blocked_login_reported(self, monkeypatch, caplog):
+        """A BlockTime response reports the blocked login, not 'unknown'."""
+        uploader = self._uploader_with_login(
+            monkeypatch,
+            b'<?xml version="1.0"?><SessionInfo>'
+            b"<SID>0000000000000000</SID><BlockTime>600</BlockTime>"
+            b"</SessionInfo>",
+        )
+        with caplog.at_level("ERROR", logger="test_fritzbox_auth"):
+            assert uploader.authenticate() is False
+        assert any("blocked" in r.message.lower() for r in caplog.records)
+
+
+class TestUploadAuthFailureMessages:
+    """FR-009: upload rejections name the auth/authorisation cause."""
+
+    def test_login_page_reports_authorization_error(self, monkeypatch, caplog):
+        uploader = _make_uploader()
+        uploader.session_id = "0123456789abcdef"
+
+        def fake_post(url, files, timeout):
+            class FakeResponse:
+                text = '<html><form action="/login_sid.lua">Login</form></html>'
+
+                def raise_for_status(self):
+                    pass
+
+            return FakeResponse()
+
+        monkeypatch.setattr("src.services.fritzbox_uploader.requests.post", fake_post)
+
+        with caplog.at_level("ERROR", logger="test_fritzbox_auth"):
+            assert uploader._upload_to_fritzbox("<phonebooks/>", "Test", 0) is False
+        assert any("not authorized" in r.message.lower() for r in caplog.records)
+
+    def test_http_forbidden_reports_authorization_error(self, monkeypatch, caplog):
+        uploader = _make_uploader()
+        uploader.session_id = "0123456789abcdef"
+
+        def fake_post(url, files, timeout):
+            response = requests.Response()
+            response.status_code = 403
+            raise requests.HTTPError("403 Client Error", response=response)
+
+        monkeypatch.setattr("src.services.fritzbox_uploader.requests.post", fake_post)
+
+        with caplog.at_level("ERROR", logger="test_fritzbox_auth"):
+            assert uploader._upload_to_fritzbox("<phonebooks/>", "Test", 0) is False
+        assert any("not authorized" in r.message.lower() for r in caplog.records)
