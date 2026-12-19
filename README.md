@@ -298,8 +298,13 @@ python3 src/main.py --config config.ini --validate-only
 
 ### Example 4: Cron Job Entry
 
+Always run cron with the project's virtualenv Python (or a Python where
+`pip install -r requirements.txt` has been applied). A system Python upgrade
+(e.g. AlmaLinux 10) can drop installed packages and break the job with
+`ModuleNotFoundError: No module named 'requests'`.
+
 ```bash
-0 2 * * * /usr/bin/python3 /home/user/carddav2fritzbox/src/main.py --config /home/user/carddav2fritzbox/config.ini >> /var/log/carddav_sync.log 2>&1
+0 2 * * * /home/user/carddav2fritzbox/.venv/bin/python /home/user/carddav2fritzbox/src/main.py --config /home/user/carddav2fritzbox/config.ini >> /var/log/carddav_sync.log 2>&1
 ```
 
 ## Testing
